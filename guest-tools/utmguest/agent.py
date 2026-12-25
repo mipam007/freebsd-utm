@@ -235,7 +235,12 @@ class Agent:
         self.value = None
 
     def poll_desktop(self):
-        if not self.desktop or self.waiting_for_text:
+        if not self.desktop:
+            return
+        # A new owner while awaiting host data is a newer local operation.
+        # Owner=0 can just mean our helper exited after the host's GRAB.
+        if self.waiting_for_text and not (
+                self.evented and self.desktop.has_selection_owner is True):
             return
         try:
             data = self.desktop.read()

@@ -57,6 +57,13 @@ def session(device, backend='cli', probe=False, timeout=8):
                     raise TimeoutError('SPICE handshake did not finish in time')
             ready = dict(poll.poll(wait))
             events = ready.get(fd, 0)
+            if event_fd is not None:
+                if ready.get(event_fd, 0) & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                    raise ConnectionError('Desktop clipboard watcher disconnected')
+                # If both the selection and a pending DATA reply are ready,
+                # record the more recent local copy before processing the reply.
+                if desktop.changed() and agent.enabled:
+                    agent.poll_desktop()
             # Consume disconnects and new-client announcements before sending
             # any buffered reply, even if POLLOUT arrives in the same poll.
             if events & select.POLLIN:
@@ -71,7 +78,7 @@ def session(device, backend='cli', probe=False, timeout=8):
                         agent.receive(port, kind, body)
             elif events & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
                 raise ConnectionError('SPICE port disconnected')
-            elif events & select.POLLOUT:
+            if events & select.POLLOUT and agent.out:
                 with contextlib.suppress(BlockingIOError):
                     written = os.write(fd, agent.out[:16384])
                     if not written:
@@ -79,14 +86,7 @@ def session(device, backend='cli', probe=False, timeout=8):
                     del agent.out[:written]
             if server and server.fileno() in ready:
                 local.serve_one(server, agent)
-            if event_fd is not None:
-                if ready.get(event_fd, 0) & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
-                    raise ConnectionError('Desktop clipboard watcher disconnected')
-                # Drain X notifications even while waiting for host text.
-                # XCB may also have buffered events while checking ownership.
-                if desktop.changed() and agent.enabled and not agent.waiting_for_text:
-                    agent.poll_desktop()
-            elif desktop and time.monotonic() >= next_check:
+            if desktop and event_fd is None and time.monotonic() >= next_check:
                 if not agent.waiting_for_text:
                     agent.poll_desktop()
                 next_check = time.monotonic() + 0.6

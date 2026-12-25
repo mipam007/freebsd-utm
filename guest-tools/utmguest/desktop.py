@@ -120,6 +120,10 @@ class Clipboard:
     def changed(self) -> bool:
         return self._watcher is None or self._watcher.changed()
 
+    @property
+    def has_selection_owner(self) -> bool:
+        return self._watcher is not None and bool(self._watcher.owner)
+
     def read(self) -> bytes | None:
         if self._owner is not None and self._owner.poll() is not None:
             self._owner = None

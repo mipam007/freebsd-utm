@@ -42,9 +42,47 @@ def receive(fd):
 
 
 class PollTests(unittest.TestCase):
+    def test_x_selection_beats_late_spice_data_in_same_poll(self):
+        serial, watch = 13, 14
+        desktop = Mock(event_fd=watch, has_selection_owner=True)
+        desktop.read.return_value = b'new local'
+        io = Mock()
+        io.read.side_effect = [
+            packet(6, words(0, 0x60)) + packet(7, words(0, 1)),
+            packet(4, words(0, 1) + b'stale host'),
+            packet(8, words(0, 1)),
+        ]
+        io.write.side_effect = lambda fd, data: len(data)
+        events = iter([
+            [(serial, select.POLLOUT)],
+            [(serial, select.POLLIN)],
+            [(serial, select.POLLOUT)],
+            [(serial, select.POLLIN), (watch, select.POLLIN)],
+            [(serial, select.POLLOUT)],
+            [(serial, select.POLLIN)],
+            [(serial, select.POLLOUT)],
+            [(serial, select.POLLHUP)],
+        ])
+
+        def ready(timeout):
+            batch = next(events)
+            desktop.changed.return_value = watch in dict(batch)
+            return batch
+
+        poller = Mock()
+        poller.poll.side_effect = ready
+        with patch('utmguest.desktop.Clipboard', return_value=desktop), \
+                patch.object(local, 'listener', return_value=contextlib.nullcontext()), \
+                patch.object(session, 'channel', return_value=contextlib.nullcontext(serial)), \
+                patch.object(session, 'os', io), patch.object(select, 'poll', return_value=poller):
+            with self.assertRaisesRegex(ConnectionError, 'disconnected'):
+                session.session('unused', backend='x11')
+        desktop.write.assert_not_called()
+        self.assertEqual(io.write.call_args.args[1], packet(4, words(0, 1) + b'new local'))
+
     def test_watcher_reads_only_changes_and_disconnect_precedes_writes(self):
         serial, watch = 13, 14
-        desktop = Mock(event_fd=watch, reliable_empty=True)
+        desktop = Mock(event_fd=watch, reliable_empty=True, has_selection_owner=False)
         desktop.read.return_value = b'guest'
         io = Mock()
         io.read.side_effect = [
