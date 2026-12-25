@@ -21,6 +21,12 @@ def build_parser():
     probe.add_argument('--timeout', type=int, default=8, metavar='SECONDS')
     run = sub.add_parser('run', help='run a foreground clipboard session, Ctrl-C to stop')
     run.add_argument('--backend', choices=['cli', 'x11'], default='cli')
+    start = sub.add_parser('start', help='start a background FreeBSD X11 session')
+    start.add_argument('--open-as-root', action='store_true',
+                       help='if needed, use su only to open the named SPICE port')
+    for action in (run, start):
+        action.add_argument('--spice-fd', type=int, help=argparse.SUPPRESS)
+    sub.add_parser('stop', help='ask this account’s agent to close the channel and exit')
     for sp in (probe, run):
         sp.add_argument('--device', default=device.SPICE, help='SPICE tty (default: %(default)s)')
         sp.add_argument('--verbose', action='store_true', help='log SPICE message IDs and lengths')
@@ -51,7 +57,12 @@ def main():
                 raise ValueError('--timeout must be 1..120')
             session(args.device, probe=True, timeout=args.timeout)
         elif args.action == 'run':
-            session(args.device, args.backend)
+            session(args.device if args.spice_fd is None else args.spice_fd, args.backend)
+        elif args.action == 'start':
+            from .launcher import start
+            start(args.open_as_root, args.spice_fd)
+        elif args.action == 'stop':
+            local.command(b'Q')
         elif args.action == 'status':
             sys.stdout.buffer.write(local.command(b'S'))
         elif args.action == 'copy':

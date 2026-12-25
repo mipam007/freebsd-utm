@@ -246,11 +246,16 @@ class PseudoTerminalTests(unittest.TestCase):
                 self.assertEqual(receive(self.master), packet(7, words(0, 1)))
                 os.write(self.master, packet(8, words(0, 1)))
                 self.assertEqual(receive(self.master), packet(4, words(0, 1) + b'back'))
+                self.assertIn(b'backend=cli', command(b'S'))
                 self.assertEqual(command(b'X'), b'+')
                 self.assertEqual(receive(self.master), packet(9, words(0)))
                 self.assertTrue(command(b'P').startswith(b'-'))
+                self.assertEqual(command(b'Q'), b'+')
+                worker.join(timeout=3)
+                self.assertFalse(worker.is_alive())
             finally:
-                notify.sendall(b'!')
+                if worker.is_alive():
+                    notify.sendall(b'!')
                 worker.join(timeout=3)
                 for conn in pending:
                     conn.close()

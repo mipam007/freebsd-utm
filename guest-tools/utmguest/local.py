@@ -1,5 +1,6 @@
 """Private, local CLI endpoint for an agent in the same login account."""
 import contextlib
+import fcntl
 import os
 import socket
 import stat
@@ -21,7 +22,31 @@ def directory(create=False):
 
 @contextlib.contextmanager
 def listener():
-    path = directory(True) / 'clipboard.sock'
+    base = directory(True)
+    path = base / 'clipboard.sock'
+    # Serialize startup and stale socket recovery after an unclean exit.
+    with (base / 'session.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('another utm-guest session is running') from None
+        if path.is_socket():
+            saved = path.lstat()
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(str(path))
+                except ConnectionRefusedError:
+                    if stat.S_ISSOCK(saved.st_mode) and os.path.samestat(saved, path.lstat()):
+                        path.unlink()
+                else:
+                    raise RuntimeError('another utm-guest session is running')
+        with _bind(path) as server:
+            yield server
+
+
+@contextlib.contextmanager
+def _bind(path):
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(path))
         bound = path.lstat()
@@ -85,7 +110,11 @@ def serve_one(server, agent):
             msg = _read(sock)
             result = b''
             if msg == b'S':
-                result = (agent.report() + '\n').encode()
+                mode = 'x11' if agent.desktop else 'cli'
+                result = (agent.report() + f' backend={mode} pid={os.getpid()}\n').encode()
+            elif msg == b'Q':
+                sock.sendall(b'+')
+                return True
             elif msg[:1] == b'C':
                 agent.copy(msg[1:])
             elif msg == b'P':

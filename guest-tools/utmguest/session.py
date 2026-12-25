@@ -84,8 +84,8 @@ def session(device, backend='cli', probe=False, timeout=8):
                     if not written:
                         raise ConnectionError('SPICE port stalled')
                     del agent.out[:written]
-            if server and server.fileno() in ready:
-                local.serve_one(server, agent)
+            if server and server.fileno() in ready and local.serve_one(server, agent):
+                return
             if desktop and event_fd is None and time.monotonic() >= next_check:
                 if not agent.waiting_for_text:
                     agent.poll_desktop()

@@ -1,6 +1,7 @@
 """FreeBSD virtio_console exposes the named ports as ttys."""
 import contextlib
 import fcntl
+import logging
 import os
 import platform
 import shutil
@@ -13,22 +14,63 @@ from pathlib import Path
 SPICE = '/dev/vtcon/com.redhat.spice.0'
 DAV = '/dev/vtcon/org.spice-space.webdav.0'
 QGA = '/dev/vtcon/org.qemu.guest_agent.0'
+log = logging.getLogger('utm-guest')
+
+
+def _open_port(path):
+    target = os.path.realpath(path)
+    if target == os.path.realpath(DAV):
+        raise ValueError('refusing the WebDAV port')
+    if target == os.path.realpath(QGA):
+        raise ValueError('refusing the QEMU guest agent port')
+    spice = target == os.path.realpath(SPICE)
+    # TIOCEXCL prevents later opens but cannot exclude an existing reader.
+    if spice and sys.platform.startswith('freebsd') and _spice_busy(target):
+        raise RuntimeError(f'SPICE port already open, check fstat {target}')
+    return os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), spice
+
+
+def _check_raw(fd):
+    inp, out, ctrl, local, speed, _, cc = termios.tcgetattr(fd)
+    if (inp & (termios.ICRNL | termios.INLCR | termios.IGNCR | termios.ISTRIP |
+               termios.IXON | termios.IXOFF | termios.PARMRK)
+            or out & termios.OPOST
+            or local & (termios.ICANON | termios.ECHO | termios.ISIG | termios.IEXTEN)
+            or ctrl & termios.CSIZE != termios.CS8
+            or cc[termios.VMIN] != 1 or cc[termios.VTIME] != 0):
+        raise RuntimeError('tty did not accept binary raw mode, check locked termios flags')
+    log.debug('Raw tty active, input speed setting=%d', speed)
 
 
 @contextlib.contextmanager
 def channel(path):
-    if os.path.realpath(path) == os.path.realpath(DAV):
-        raise ValueError('refusing the WebDAV port')
-    if os.path.realpath(path) == os.path.realpath(QGA):
-        raise ValueError('refusing the QEMU guest agent port')
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    """Own a tty opened by path, or take ownership of an inherited SPICE fd."""
+    inherited = isinstance(path, int)
+    if inherited:
+        if path < 3:
+            raise ValueError('inherited SPICE descriptor must be at least 3')
+        fd, spice = path, True
+    else:
+        fd, spice = _open_port(path)
     try:
+        if inherited:
+            os.set_inheritable(fd, False)
+        info = os.fstat(fd)
         if not os.isatty(fd):
             raise ValueError('expected a virtio_console tty')
+        if spice:
+            expected = os.stat(SPICE)
+            if (not stat.S_ISCHR(info.st_mode) or not stat.S_ISCHR(expected.st_mode)
+                    or info.st_rdev != expected.st_rdev):
+                raise ValueError('descriptor is not the SPICE tty')
         for s in (0, 1, 2):
             # A launcher may have closed a standard descriptor before open().
-            if s != fd and os.isatty(s) and os.fstat(fd).st_rdev == os.fstat(s).st_rdev:
+            if s != fd and os.isatty(s) and info.st_rdev == os.fstat(s).st_rdev:
                 raise ValueError('refusing to change the current terminal')
+        if inherited:
+            if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDWR:
+                raise ValueError('SPICE descriptor requires read and write access')
+            os.set_blocking(fd, False)
         # Refuse further opens while the session owns this tty. Leave the
         # channel untouched on platforms where exclusive access fails.
         original = termios.tcgetattr(fd)
@@ -39,11 +81,17 @@ def channel(path):
         attrs[2] |= termios.CS8 | termios.CREAD | termios.CLOCAL
         attrs[6][termios.VMIN] = 1
         attrs[6][termios.VTIME] = 0
+        # FreeBSD tty_watermarks sizes the input queue from c_ispeed.
+        # Increase headroom for bursts on virtio_console (FreeBSD PR 299244).
+        speed = getattr(termios, 'B115200', None)
+        if spice and sys.platform.startswith('freebsd') and speed and max(attrs[4:6]) <= speed:
+            attrs[4] = attrs[5] = speed
         fcntl.ioctl(fd, termios.TIOCEXCL)
         try:
             # TCSAFLUSH could discard the first message from a connected host.
             termios.tcsetattr(fd, termios.TCSANOW, attrs)
             try:
+                _check_raw(fd)
                 yield fd
             finally:
                 with contextlib.suppress(OSError, termios.error):
