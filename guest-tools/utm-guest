@@ -1,0 +1,3 @@
+#!/usr/bin/env python3
+from utmguest.cli import main
+raise SystemExit(main())
