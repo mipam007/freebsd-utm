@@ -6,51 +6,47 @@ a xfce4-terminal. Ověření na skutečné dvojici Mac a VM ještě zbývá.
 Podporuje prostý UTF-8 bez nulových bajtů do 1 MiB. Hostitel může limit
 snížit. Obrázky, soubory a pouhé označení myší v X11 `PRIMARY` se nesdílejí.
 
-## První spuštění
+## Spuštění na FreeBSD
 
-1. V UTM zapni **Sharing → Clipboard Sharing**. Ve FreeBSD musí běžet
-   `virtio_console`. Příkazy níže spouštěj z kořene klonu pod uživatelem
-   přihlášeným do i3. Kontrola funguje i bez Pythonu a neotevírá porty.
+V UTM zapni **Sharing → Clipboard Sharing**, přihlas se do i3 a ověř, že
+ve VM existuje `/dev/vtcon/com.redhat.spice.0`. Z kořene klonu spusť jako
+uživatel X11 následující příkaz. Pro tuto VM používáme `DISPLAY=:0`.
 
-   ```sh
-   ./guest-tools/check.sh
-   ```
+```sh
+env DISPLAY=:0 sh guest-tools/setup.sh
+```
 
-2. Potřebuješ Python 3.10+ a pro X11 také `xclip`. Chybějící balíčky může
-   root doplnit příkazem `pkg install python3 xclip`. Agent nepotřebuje pip.
-   V nové uživatelské relaci nebo po `rehash` v tcsh spusť diagnostiku.
+Skript podle potřeby doinstaluje `python3` a `xclip` pomocí `pkg`, ověří
+prostředí a spustí agenta na pozadí. Pro instalaci chybějících balíčků
+si `su` vyžádá heslo roota ve VM. Potřebuješ Python 3.10+.
 
-   ```sh
-   env DISPLAY=:0 ./guest-tools/utm-guest doctor
-   ```
+Pokud uživatel nemá práva ke čtení a zápisu na portu, `su` může vyžádat
+heslo ještě jednou. Malý pomocný proces přes izolovaný systémový Python
+otevře pojmenovaný port, nastaví skupiny a UID původního uživatele a teprve
+poté spustí kód z klonu. Práva souborů v `/dev` zůstanou stejná.
+Tento způsob předpokládá lokální X11 a standardní `~/.Xauthority`.
 
-3. U `/dev/vtcon/com.redhat.spice.0` hledej `rw`. Do stejného portu
-   smí v jednu chvíli zapisovat jediný agent. Pokud chybí oprávnění,
-   zkontroluj jako root `ls -lL /dev/vtcon/com.redhat.spice.0` a
-   `fstat /dev/ttyV0.2`, kde číslo nahraď skutečným cílem odkazu.
-   Pro krátký test na vlastní VM si poznamenej původního vlastníka a režim.
-   Jen u volného portu může root dočasně povolit přístup jednomu uživateli
-   (zde `mipam`). Po testu obnov původní stav. Devfs může změny při
-   restartu ztratit.
+Příkaz `start` čeká na odpověď SPICE a hlásí `clipboard-by-demand=yes`,
+`backend=x11` a PID. Skutečný přenos ověř v obou směrech podle další části.
+Po ukončení SSH zůstane agent na pozadí. Po restartu VM spusť skript znovu.
+Vždy sdílej schránku pouze mezi prostředími, kterým důvěřuješ. Kopírovaná
+hesla a další citlivý text mohou být dostupné na obou stranách.
 
-   ```sh
-   chmod 600 /dev/vtcon/com.redhat.spice.0 && chown mipam /dev/vtcon/com.redhat.spice.0
-   ```
+```sh
+./guest-tools/utm-guest status
+./guest-tools/utm-guest stop
+```
 
-4. Zpět jako běžný uživatel ověř komunikaci. Příkaz `probe` otevře port
-   a vyjedná schopnosti bez požadavku na obsah schránky. Očekávej
-   `clipboard-by-demand=yes`. Poté spusť agenta v popředí. V tmuxu bez
-   nastaveného `DISPLAY` použij číslo běžícího X serveru, zde `:0`.
+Pro zkušební spuštění v popředí vyžaduje `run` přímý přístup k portu.
+Předtím ukonči případnou běžící instanci. Kontroly `check.sh` a `doctor`
+port neotevírají. `probe` vyzkouší komunikaci bez požadavku na obsah schránky.
 
-   ```sh
-   ./guest-tools/utm-guest probe --verbose
-   env DISPLAY=:0 ./guest-tools/utm-guest run --backend x11 --verbose
-   ```
-
-   Počkej na `clipboard-by-demand=yes` i v běžícím agentovi. Nově kopírovaný
-   text může obsahovat citlivá data a bude dostupný na druhé straně. Pro
-   ukončení stiskni Ctrl+C. Ladicí výpis ukazuje typy a velikosti zpráv,
-   obsah schránky nevypisuje.
+```sh
+./guest-tools/check.sh
+./guest-tools/utm-guest doctor
+./guest-tools/utm-guest probe --verbose
+env DISPLAY=:0 ./guest-tools/utm-guest run --backend x11 --verbose
+```
 
 ## Ověření obou směrů
 
@@ -63,7 +59,7 @@ snížit. Obrázky, soubory a pouhé označení myší v X11 `PRIMARY` se nesdí
   **Přepíše obě schránky a původní obsah neobnoví.** Vyžaduje SSH do VM
   jako uživatel X11 na `:0`. Adresu VM dosaď za `IP_VM`. Test porovná
   délku a kontrolní součet krátkých textů s náhodným identifikátorem.
-  Při běžném používání agent SSH nepotřebuje.
+  Na výzvu přepni do okna VM. Při běžném používání agent SSH nepotřebuje.
 
   ```sh
   sh guest-tools/macos-check.sh mipam@IP_VM
@@ -82,6 +78,13 @@ snížit. Obrázky, soubory a pouhé označení myší v X11 `PRIMARY` se nesdí
 - S XFIXES sleduje agent změny přes libxcb. Bez rozšíření pravidelně čte
   schránku pomocí xclip. V tomto režimu nemusí zachytit opakovanou kopii
   stejného textu. Pokud nelze otevřít X11, zkus agenta přímo z xfce4-terminal.
+- Protokol spuštění na pozadí najdeš v `~/.utm-guest/agent.log`.
+  Při chybě `SPICE port already open` zkontroluj přes `fstat` cíl odkazu
+  `/dev/vtcon/com.redhat.spice.0`. Neotvírej současně druhého agenta.
+- U velkých přenosů existuje [hlášení o ztrátě dat ve frontě
+  virtio_console](https://reviews.freebsd.org/D60897). Agent na FreeBSD
+  při nižší rychlosti portu dočasně nastaví 115200 pro větší frontu.
+  Limit 1 MiB hlídá aplikace. Skutečná spolehlivá velikost závisí i na jádře.
 - Po odpojení portu nebo při nedokončeném přenosu ukonči agenta a spusť
   ho znovu. Při hledání chyby začni krátkým textem. Uveď verzi FreeBSD,
   verzi UTM, stav `doctor`, výsledek `probe` a směr, ve kterém přenos selhal.

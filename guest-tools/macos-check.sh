@@ -15,7 +15,15 @@ id=$(uuidgen)
 case $id in ''|*[!A-Fa-f0-9-]*) echo 'Neplatný identifikátor.' >&2; exit 1 ;; esac
 
 echo 'Test nahradí obsah obou schránek krátkým českým textem. Původní obsah neobnoví.'
-echo 'Během testu nic dalšího nekopíruj.'
+echo 'Teď přepni do okna FreeBSD v UTM. Během testu nic dalšího nekopíruj.'
+sleep 5
+guest_ssh() {
+    if [ -n "${UTM_SSH_CONTROL-}" ]; then
+        ssh -S "$UTM_SSH_CONTROL" -a -x -T "$1" 'env DISPLAY=:0 /bin/sh -s'
+    else
+        ssh -x -T "$1" 'env DISPLAY=:0 /bin/sh -s'
+    fi
+}
 printf 'Mac %s žluťoučký kůň' "$id" | LC_ALL=en_US.UTF-8 pbcopy
 
 # Only the validated nonce and a fixed script go over SSH. Compare checksums
@@ -41,7 +49,7 @@ printf 'FreeBSD %s česká řeka' "$id" |
     xclip -selection clipboard -target UTF8_STRING -in >/dev/null 2>&1 ||
     { echo 'Zápis do schránky X11 selhal.' >&2; exit 1; }
 GUEST
-} | ssh -x -T "$1" 'env DISPLAY=:0 /bin/sh -s'
+} | guest_ssh "$1"
 
 expected=$(printf 'FreeBSD %s česká řeka' "$id" | cksum)
 tries=10

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Read-only inventory. Safe to run on a newly installed guest without Python.
 set -u
-printf '%s\n' 'UTM guest tools 0.2.0 / FreeBSD inventory'
+printf '%s\n' 'UTM guest tools 0.3.0 / FreeBSD inventory'
 uname -srm
 if command -v freebsd-version >/dev/null 2>&1; then
     freebsd-version -kru
